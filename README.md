@@ -194,7 +194,7 @@ node edge-relay.mjs
 3. 中继 Token 填终端打印的 Token；
 4. 点「检查中继」，再刷新语音列表并选择音色。
 
-没有常开电脑时，可把 `relay/cloudflare-worker.js` 部署到 Cloudflare Worker，填写 `https://<worker>.workers.dev` 和 `RELAY_TOKEN`。局域网 HTTP 被 Android 拦截时，可用 `adb reverse tcp:8765 tcp:8765` 后填 `http://127.0.0.1:8765`，或使用 cloudflared / Tailscale 提供 HTTPS。
+没有常开电脑时，可把 `relay/cloudflare-worker.js` 部署到 Cloudflare Worker，填写 `https://<worker>.workers.dev` 和 `RELAY_TOKEN`。局域网 HTTP 被 Android 拦截、或 Windows 防火墙把 Wi-Fi 识别为「公用网络」导致手机连不上时，可用 `adb reverse tcp:8765 tcp:8765` 后填 `http://127.0.0.1:8765`（USB 连接期间有效），或使用 cloudflared / Tailscale 提供 HTTPS。
 
 完整部署、防火墙、协议与隐私说明见 [`relay/README.md`](relay/README.md)。
 

@@ -59,7 +59,16 @@ RELAY_TOKEN=my-long-secret PORT=8765 node edge-relay.mjs
 New-NetFirewallRule -DisplayName "Edge TTS Relay" -Direction Inbound -Protocol TCP -LocalPort 8765 -Action Allow -Profile Private
 ```
 
-同时确认手机与电脑在同一 Wi-Fi，且路由器没有开启「AP 隔离 / 客户端隔离」。
+注意：这条规则只对「专用网络」生效。如果 Windows 把当前 Wi-Fi 识别为「公用网络」，需要先把它改成专用：
+
+```powershell
+Get-NetConnectionProfile
+Set-NetConnectionProfile -InterfaceAlias "WLAN" -NetworkCategory Private
+```
+
+确实无法改网络类型时，也可以把规则改成 `-Profile Private,Public`，但不要在咖啡馆、酒店等公共 Wi-Fi 下开放这个端口。
+
+同时确认手机与电脑在同一 Wi-Fi，且路由器没有开启「AP 隔离 / 客户端隔离」。仍不通时可以用 `adb reverse`（见下节），它能绕过防火墙。
 
 ### 手机连不上的排查
 
