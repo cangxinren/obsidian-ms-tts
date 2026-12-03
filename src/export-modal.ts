@@ -56,6 +56,7 @@ export class ExportAudioModal extends Modal {
 
   private render(): void {
     if (this.busy) return;
+    const scrollTop = this.contentEl.scrollTop;
     this.contentEl.empty();
     this.contentEl.addClass('ms-tts-export-modal');
 
@@ -154,6 +155,7 @@ export class ExportAudioModal extends Modal {
     start.onclick = () => {
       void this.startExport();
     };
+    this.contentEl.scrollTop = scrollTop;
   }
 
   private renderQueue(container: HTMLElement): void {
@@ -330,8 +332,8 @@ export class ExportAudioModal extends Modal {
   private async startExport(): Promise<void> {
     if (this.busy || !this.items.length) return;
 
-    if (this.plugin.settings.provider === 'system') {
-      new Notice('Windows 系统语音不支持导出音频，请切换到 Edge / 豆包 / OpenAI 兼容语音');
+    if (this.plugin.tts.provider() === 'system') {
+      new Notice('系统语音不支持导出音频，请切换到 Edge / 豆包 / OpenAI 兼容语音');
       return;
     }
     if (!this.plugin.tts.isConfigured()) {
@@ -376,6 +378,7 @@ export class ExportAudioModal extends Modal {
           embedLyrics: this.embedLyrics,
           skipped: prepared.skipped,
           isCancelled: () => this.cancelled,
+          onWarning: (message) => new Notice(message, 10000),
           onProgress: (done, total) => this.updateProgress(`正在合成 ${done}/${total}`, done, total),
         },
       );

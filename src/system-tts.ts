@@ -1,3 +1,4 @@
+import { Platform } from 'obsidian';
 import type { Sentence } from './types';
 import { clamp } from './util';
 
@@ -15,7 +16,15 @@ export class SystemTts {
   private token = 0;
 
   static isAvailable(): boolean {
-    return typeof window !== 'undefined' && !!window.speechSynthesis;
+    // Android WebView 常常存在 speechSynthesis 对象，但没有 voice，speak 也无效。
+    if (typeof window === 'undefined' || Platform.isMobileApp) return false;
+    const synth = window.speechSynthesis;
+    if (!synth) return false;
+    try {
+      return synth.getVoices().length > 0;
+    } catch {
+      return false;
+    }
   }
 
   voices(): SpeechSynthesisVoice[] {

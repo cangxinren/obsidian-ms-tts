@@ -1,9 +1,14 @@
+import { Platform } from 'obsidian';
 import type { MsTtsSettings } from './types';
+
+const isMobile = Platform.isMobileApp;
 
 export const DEFAULT_SETTINGS: MsTtsSettings = {
   provider: 'edge',
+  mobileProvider: 'openai',
 
   edgeVoice: 'zh-CN-XiaoxiaoNeural',
+  relayUrl: '',
 
   doubaoAppId: '',
   doubaoCluster: 'volcano_tts',
@@ -32,8 +37,8 @@ export const DEFAULT_SETTINGS: MsTtsSettings = {
   cacheMaxMB: 200,
 
   keyStorage: 'local',
-  openPanelOnPlay: true,
-  showStatusBar: true,
+  openPanelOnPlay: !isMobile,
+  showStatusBar: !isMobile,
 
   playbackMode: 'sequential',
   playlists: [],

@@ -1,4 +1,4 @@
-import { MarkdownView, Notice, Plugin, TFile, TFolder } from 'obsidian';
+import { MarkdownView, Notice, Platform, Plugin, TFile, TFolder } from 'obsidian';
 import type { Editor } from 'obsidian';
 import { DEFAULT_SETTINGS } from './settings';
 import { MsTtsSettingsTab } from './settings-tab';
@@ -25,6 +25,8 @@ import { describeError } from './errors';
 import { clamp } from './util';
 import { PLAYBACK_MODE_LABELS, PlaylistController } from './playlist';
 import { PlaylistManagerModal, PlaylistPickerModal } from './playlist-modal';
+import { MobileBar } from './mobile-bar';
+import { copyDiagnostics, type DiagnosticError } from './diagnostics';
 
 const SECRET_PREFIX = 'ms-tts-reader:secret:';
 const VOICES_PREFIX = 'ms-tts-reader:voices:';
@@ -36,9 +38,11 @@ export default class MsTtsPlugin extends Plugin {
   player!: Player;
   tts!: TtsService;
   playlist!: PlaylistController;
+  recentErrors: DiagnosticError[] = [];
 
-  private sessionSecrets: Record<SecretName, string> = { doubao: '', openai: '' };
+  private sessionSecrets: Record<SecretName, string> = { doubao: '', openai: '', relay: '' };
   private statusBarEl: HTMLElement | null = null;
+  private mobileBar: MobileBar | null = null;
   private readingPath: string | null = null;
   private readingView: MarkdownView | null = null;
   private readingEditor: Editor | null = null;
@@ -83,6 +87,7 @@ export default class MsTtsPlugin extends Plugin {
     this.registerFileMenu();
     this.registerVaultEvents();
     this.setupStatusBar();
+    if (Platform.isMobileApp) this.mobileBar = new MobileBar(this);
     this.wirePlayerEvents();
     this.loadCachedVoices();
     this.lastMarkdownView = this.findActiveMarkdownView();
@@ -94,6 +99,8 @@ export default class MsTtsPlugin extends Plugin {
 
   onunload(): void {
     this.player?.dispose();
+    this.mobileBar?.destroy();
+    this.mobileBar = null;
     this.statusBarEl?.remove();
     this.statusBarEl = null;
     void this.cache?.close();
@@ -111,6 +118,31 @@ export default class MsTtsPlugin extends Plugin {
     this.settings.cacheMaxMB = clamp(this.settings.cacheMaxMB, 50, 1000);
     this.normalizePlaylists();
     this.cleanupLegacySettings();
+    this.migrateMobileProvider();
+  }
+
+  /**
+   * 手机端没有 Edge 直连和系统语音。只修正 mobileProvider，
+   * 不改共享的 provider，避免 Obsidian Sync 把桌面的引擎选择改掉。
+   */
+  private migrateMobileProvider(): void {
+    if (!Platform.isMobileApp) return;
+    let changed = false;
+    const current = this.settings.mobileProvider;
+
+    if (!current || current === 'edge') {
+      this.settings.mobileProvider = this.settings.relayUrl.trim() ? 'edgeRelay' : 'openai';
+      changed = true;
+    } else if (current === 'system' && !this.systemVoices().length) {
+      this.settings.mobileProvider = 'openai';
+      changed = true;
+    }
+
+    if (typeof this.settings.relayUrl !== 'string') {
+      this.settings.relayUrl = '';
+      changed = true;
+    }
+    if (changed) void this.saveSettings();
   }
 
   /** 兼容旧配置：清理非法列表、去重条目、修正 activePlaylistId */
@@ -232,10 +264,11 @@ export default class MsTtsPlugin extends Plugin {
     const current: Record<SecretName, string> = {
       doubao: this.getSecret('doubao'),
       openai: this.getSecret('openai'),
+      relay: this.getSecret('relay'),
     };
     this.settings.keyStorage = storage;
 
-    for (const name of ['doubao', 'openai'] as SecretName[]) {
+    for (const name of ['doubao', 'openai', 'relay'] as SecretName[]) {
       this.sessionSecrets[name] = current[name];
       try {
         if (storage === 'local') {
@@ -260,12 +293,13 @@ export default class MsTtsPlugin extends Plugin {
   }
 
   async refreshVoices(): Promise<VoiceOption[]> {
-    if (this.settings.provider === 'system') return [];
+    const provider = this.tts.provider();
+    if (provider === 'system') return [];
     const voices = await this.tts.listVoices();
     this.voices = voices;
     try {
       window.localStorage.setItem(
-        `${VOICES_PREFIX}${this.settings.provider}`,
+        `${VOICES_PREFIX}${provider}`,
         JSON.stringify({ ts: Date.now(), voices }),
       );
     } catch {
@@ -275,7 +309,16 @@ export default class MsTtsPlugin extends Plugin {
   }
 
   async testConnection(): Promise<string> {
-    const provider = this.settings.provider;
+    try {
+      return await this.runConnectionTest();
+    } catch (error) {
+      this.recordError(error, 'connection');
+      throw error;
+    }
+  }
+
+  private async runConnectionTest(): Promise<string> {
+    const provider = this.tts.provider();
 
     if (provider === 'system') {
       const voices = this.systemVoices();
@@ -289,6 +332,13 @@ export default class MsTtsPlugin extends Plugin {
       const voices = await this.refreshVoices();
       const chinese = voices.filter((voice) => voice.locale === 'zh-CN').length;
       return `Edge 语音可用：共 ${voices.length} 个，其中中文 ${chinese} 个`;
+    }
+
+    if (provider === 'edgeRelay') {
+      const health = await this.tts.relayHealth();
+      if (!health.ok) throw new Error(health.message);
+      const audio = await this.tts.synthesize('你好，这是语音连接测试。');
+      return `${health.message}：已合成 ${audio.byteLength} 字节测试音频`;
     }
 
     const audio = await this.tts.synthesize('你好，这是语音连接测试。');
@@ -306,6 +356,7 @@ export default class MsTtsPlugin extends Plugin {
   }
 
   systemVoices(): SpeechSynthesisVoice[] {
+    if (Platform.isMobileApp) return [];
     try {
       return window.speechSynthesis?.getVoices() ?? [];
     } catch {
@@ -314,13 +365,14 @@ export default class MsTtsPlugin extends Plugin {
   }
 
   private loadCachedVoices(): void {
-    if (this.settings.provider === 'system') {
+    const provider = this.tts.provider();
+    if (provider === 'system') {
       this.voices = [];
       return;
     }
 
     try {
-      const raw = window.localStorage.getItem(`${VOICES_PREFIX}${this.settings.provider}`);
+      const raw = window.localStorage.getItem(`${VOICES_PREFIX}${provider}`);
       if (raw) {
         const parsed = JSON.parse(raw) as { voices?: VoiceOption[] };
         if (Array.isArray(parsed.voices) && parsed.voices.length) {
@@ -440,9 +492,18 @@ export default class MsTtsPlugin extends Plugin {
     });
 
     this.addCommand({
+      id: 'copy-diagnostics',
+      name: '复制诊断信息',
+      callback: () => {
+        void copyDiagnostics(this);
+      },
+    });
+
+    this.addCommand({
       id: 'play-playlist',
       name: '播放当前播放列表',
       callback: () => {
+        this.player.unlock();
         const list = this.playlist.getActiveList();
         if (!list) {
           new Notice('还没有播放列表，请先添加笔记');
@@ -497,17 +558,24 @@ export default class MsTtsPlugin extends Plugin {
     this.addCommand({
       id: 'next-note',
       name: '播放下一条笔记',
-      callback: () => this.playlist.nextNote(),
+      callback: () => {
+        this.player.unlock();
+        this.playlist.nextNote();
+      },
     });
 
     this.addCommand({
       id: 'prev-note',
       name: '播放上一条笔记',
-      callback: () => this.playlist.prevNote(),
+      callback: () => {
+        this.player.unlock();
+        this.playlist.prevNote();
+      },
     });
   }
 
   togglePlayback(): void {
+    this.player.unlock();
     const snapshot = this.player.getSnapshot();
     if (snapshot.state === 'playing') this.player.pause();
     else if (snapshot.state === 'paused') this.player.resume();
@@ -517,6 +585,7 @@ export default class MsTtsPlugin extends Plugin {
   // ---------- 朗读 ----------
 
   async readActiveDocument(): Promise<void> {
+    this.player.unlock();
     const view = this.getActiveView();
     if (!view) {
       new Notice('请先打开一篇笔记');
@@ -537,6 +606,7 @@ export default class MsTtsPlugin extends Plugin {
   }
 
   async previewVoice(): Promise<void> {
+    this.player.unlock();
     const sample = '你好，这是微软语音朗读的试听。你可以调整语音、语速和音调。';
     const doc = buildReadableDoc(sample, {
       chunkChars: 300,
@@ -547,6 +617,7 @@ export default class MsTtsPlugin extends Plugin {
   }
 
   private async readFromCursor(editor: Editor): Promise<void> {
+    this.player.unlock();
     const view = this.getActiveView();
     if (!view) return;
     const offset = editor.posToOffset(editor.getCursor('from'));
@@ -573,6 +644,7 @@ export default class MsTtsPlugin extends Plugin {
     view: MarkdownView | null,
     partial = false,
   ): Promise<void> {
+    this.player.unlock();
     const doc = buildReadableDoc(text, {
       chunkChars: this.settings.chunkChars,
       perSentence: this.settings.perSentence,
@@ -590,7 +662,7 @@ export default class MsTtsPlugin extends Plugin {
     this.clearHighlight();
     this.readingView = view;
     this.readingEditor = view && view.getMode() === 'source' ? view.editor : null;
-    if (this.settings.openPanelOnPlay) void this.activatePlayerView();
+    if (!Platform.isMobileApp && this.settings.openPanelOnPlay) void this.activatePlayerView();
 
     if (partial || !path) {
       this.playlist.startSingle(doc, {
@@ -604,7 +676,8 @@ export default class MsTtsPlugin extends Plugin {
   }
 
   private ensureSystemVoice(): void {
-    if (this.settings.provider !== 'system' && !this.settings.autoFallbackSystem) return;
+    if (!this.systemVoices().length) return;
+    if (this.tts.provider() !== 'system' && !this.settings.autoFallbackSystem) return;
     if (this.settings.systemVoiceURI) return;
     const voices = this.systemVoices();
     const preferred = voices.find((voice) => /^zh/i.test(voice.lang)) ?? voices[0];
@@ -736,6 +809,7 @@ export default class MsTtsPlugin extends Plugin {
 
   /** 从文件浏览器/命令直接播放某篇笔记 */
   async playFile(file: TFile): Promise<void> {
+    this.player.unlock();
     try {
       const active = this.getActiveView();
       const leaf = active?.leaf ?? this.app.workspace.getLeaf('tab');
@@ -868,7 +942,21 @@ export default class MsTtsPlugin extends Plugin {
 
     this.player.on('sentence', (sentence) => this.applyHighlight(sentence));
     this.player.on('notice', (message) => new Notice(message, 7000));
-    this.player.on('error', (error) => new Notice(describeError(error), 10000));
+    this.player.on('error', (error) => {
+      this.recordError(error, 'player');
+      new Notice(describeError(error), 10000);
+    });
+  }
+
+  recordError(error: unknown, kind?: string): void {
+    this.recentErrors.push({
+      at: new Date().toISOString(),
+      kind,
+      message: describeError(error),
+    });
+    if (this.recentErrors.length > 20) {
+      this.recentErrors.splice(0, this.recentErrors.length - 20);
+    }
   }
 
   private applyHighlight(sentence: Sentence | null): void {
@@ -908,6 +996,7 @@ export default class MsTtsPlugin extends Plugin {
   // ---------- 状态栏 ----------
 
   private setupStatusBar(): void {
+    if (Platform.isMobileApp) return;
     if (this.statusBarEl) return;
     this.statusBarEl = this.addStatusBarItem();
     this.statusBarEl.addClass('ms-tts-status');
@@ -915,6 +1004,11 @@ export default class MsTtsPlugin extends Plugin {
   }
 
   refreshStatusBar(): void {
+    if (Platform.isMobileApp) {
+      this.statusBarEl?.remove();
+      this.statusBarEl = null;
+      return;
+    }
     if (this.settings.showStatusBar) {
       this.setupStatusBar();
     } else if (this.statusBarEl) {
@@ -958,11 +1052,22 @@ export default class MsTtsPlugin extends Plugin {
   async activatePlayerView(): Promise<void> {
     const existing = this.app.workspace.getLeavesOfType(VIEW_TYPE_MS_TTS_PLAYER);
     if (existing.length) {
-      await this.app.workspace.revealLeaf(existing[0]);
-      return;
+      if (!Platform.isMobileApp) {
+        await this.app.workspace.revealLeaf(existing[0]);
+        return;
+      }
+      // 手机端完整播放器应在主区域；把遗留的侧边栏实例关掉，避免重复订阅。
+      const inMain = existing.find((leaf) => leaf.getRoot() === this.app.workspace.rootSplit);
+      if (inMain) {
+        await this.app.workspace.revealLeaf(inMain);
+        return;
+      }
+      for (const leaf of existing) leaf.detach();
     }
 
-    const leaf = this.app.workspace.getRightLeaf(false) ?? this.app.workspace.getLeaf('tab');
+    const leaf = Platform.isMobileApp
+      ? this.app.workspace.getLeaf('tab')
+      : (this.app.workspace.getRightLeaf(false) ?? this.app.workspace.getLeaf('tab'));
     if (!leaf) return;
     await leaf.setViewState({ type: VIEW_TYPE_MS_TTS_PLAYER, active: true });
     await this.app.workspace.revealLeaf(leaf);
@@ -981,7 +1086,7 @@ export default class MsTtsPlugin extends Plugin {
       return;
     }
 
-    if (this.settings.provider === 'system') {
+    if (this.tts.provider() === 'system') {
       new Notice('Windows 系统语音不支持导出音频，请切换到 Edge / 豆包 / OpenAI 兼容语音');
       return;
     }

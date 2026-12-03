@@ -409,3 +409,179 @@
   user-select: text;
   word-break: break-all;
 }
+
+/* ---------- 手机端 ---------- */
+
+.ms-tts-mobile-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 60;
+  background-color: var(--background-primary);
+  border-top: 1px solid var(--background-modifier-border);
+  box-shadow: 0 -2px 12px rgba(0, 0, 0, 0.12);
+  padding: 4px 10px calc(6px + env(safe-area-inset-bottom, 0px));
+}
+
+.ms-tts-mobile-bar.is-hidden {
+  display: none;
+}
+
+.ms-tts-mobile-progress {
+  height: 3px;
+  border-radius: 2px;
+  background-color: var(--background-modifier-border);
+  overflow: hidden;
+  margin-bottom: 4px;
+}
+
+.ms-tts-mobile-progress-fill {
+  height: 100%;
+  width: 0;
+  background-color: var(--interactive-accent);
+  transition: width 0.15s linear;
+}
+
+.ms-tts-mobile-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ms-tts-mobile-text {
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.ms-tts-mobile-title {
+  font-size: var(--font-ui-small);
+  font-weight: 600;
+  color: var(--text-normal);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ms-tts-mobile-sentence {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ms-tts-mobile-bar.is-paused .ms-tts-mobile-sentence {
+  color: var(--text-warning);
+}
+
+.ms-tts-mobile-bar.is-error .ms-tts-mobile-sentence {
+  color: var(--text-error);
+}
+
+.ms-tts-mobile-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  flex-shrink: 0;
+  border: none;
+  border-radius: 50%;
+  background-color: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.ms-tts-mobile-button.is-primary {
+  background-color: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+.ms-tts-mobile-button:active {
+  opacity: 0.7;
+}
+
+body.ms-tts-bar-visible .markdown-source-view.mod-cm6 .cm-scroller,
+body.ms-tts-bar-visible .markdown-reading-view {
+  padding-bottom: calc(72px + env(safe-area-inset-bottom, 0px));
+}
+
+body.is-mobile .ms-tts-player {
+  overflow-y: auto;
+  padding-bottom: calc(72px + env(safe-area-inset-bottom, 0px));
+}
+
+body.is-mobile .ms-tts-sentence {
+  flex: 0 0 auto;
+  min-height: 90px;
+  max-height: 32dvh;
+}
+
+body.is-mobile .ms-tts-controls,
+body.is-mobile .ms-tts-playlist-controls {
+  flex-wrap: wrap;
+}
+
+body.is-mobile .ms-tts-controls button,
+body.is-mobile .ms-tts-playlist-controls button {
+  width: 44px;
+  height: 44px;
+}
+
+body.is-mobile .ms-tts-controls button.ms-tts-primary {
+  width: 56px;
+  height: 56px;
+}
+
+body.is-mobile .ms-tts-playlist-item {
+  padding: 10px 8px;
+}
+
+body.is-mobile .ms-tts-playlist-item-actions button {
+  width: 40px;
+  height: 40px;
+  background-color: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+body.is-mobile .ms-tts-playlist-items,
+body.is-mobile .ms-tts-note-picker-list {
+  max-height: 46dvh;
+}
+
+body.is-mobile .ms-tts-export-list {
+  max-height: 30dvh;
+}
+
+body.is-mobile .ms-tts-export-textarea {
+  min-height: 120px;
+  max-height: 30dvh;
+  resize: none;
+}
+
+body.is-mobile .ms-tts-modal-actions,
+body.is-mobile .ms-tts-playlist-footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  background-color: var(--background-primary);
+  padding-top: 8px;
+  padding-bottom: calc(4px + env(safe-area-inset-bottom, 0px));
+}
+
+body.is-mobile .ms-tts-modal-actions button,
+body.is-mobile .ms-tts-playlist-footer button,
+body.is-mobile .ms-tts-export-actions button {
+  min-height: 40px;
+}
+
+body.is-mobile .ms-tts-playlist-modal .ms-tts-playlist-header select {
+  min-width: 0;
+  width: 100%;
+}
+
+body.is-mobile .modal.mod-ms-tts-wide {
+  max-height: 85dvh;
+}

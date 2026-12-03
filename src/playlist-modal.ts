@@ -31,6 +31,7 @@ export class PlaylistManagerModal extends Modal {
 
   private render(): void {
     const { contentEl } = this;
+    const scrollTop = contentEl.scrollTop;
     contentEl.empty();
 
     const lists = this.plugin.playlist.getLists();
@@ -44,6 +45,7 @@ export class PlaylistManagerModal extends Modal {
       const actions = contentEl.createDiv({ cls: 'ms-tts-modal-actions' });
       this.textButton(actions, '新建播放列表', () => this.createList(), 'cta');
       this.textButton(actions, '添加当前笔记', () => this.addCurrentNote());
+      contentEl.scrollTop = scrollTop;
       return;
     }
 
@@ -67,6 +69,7 @@ export class PlaylistManagerModal extends Modal {
     };
 
     this.textButton(header, '播放', () => {
+      this.plugin.player.unlock();
       this.plugin.playlist.playPlaylist(active.id);
       this.close();
     }, 'cta');
@@ -121,6 +124,7 @@ export class PlaylistManagerModal extends Modal {
           },
         );
         this.rowButton(actions, 'play', '从这篇开始播放', false, () => {
+          this.plugin.player.unlock();
           this.plugin.playlist.playPlaylist(active.id, index);
           this.close();
         });
@@ -169,6 +173,7 @@ export class PlaylistManagerModal extends Modal {
       },
       'warning',
     );
+    contentEl.scrollTop = scrollTop;
   }
 
   private createList(): void {

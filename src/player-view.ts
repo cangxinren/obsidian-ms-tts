@@ -95,8 +95,14 @@ export class PlayerView extends ItemView {
     this.nextButton.onclick = () => this.player.next();
     stopButton.onclick = () => this.player.stop();
     this.playButton.onclick = () => this.togglePlay();
-    this.prevNoteButton.onclick = () => this.plugin.playlist.prevNote();
-    this.nextNoteButton.onclick = () => this.plugin.playlist.nextNote();
+    this.prevNoteButton.onclick = () => {
+      this.player.unlock();
+      this.plugin.playlist.prevNote();
+    };
+    this.nextNoteButton.onclick = () => {
+      this.player.unlock();
+      this.plugin.playlist.nextNote();
+    };
     this.modeButton.onclick = () => this.plugin.togglePlaybackMode();
     this.playlistButton.onclick = () => this.plugin.openPlaylistManager();
 
@@ -115,6 +121,7 @@ export class PlayerView extends ItemView {
   }
 
   private togglePlay(): void {
+    this.player.unlock();
     const snapshot = this.player.getSnapshot();
     if (snapshot.state === 'playing') {
       this.player.pause();

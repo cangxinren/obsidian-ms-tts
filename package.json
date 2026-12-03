@@ -1,7 +1,7 @@
 {
   "name": "obsidian-ms-tts",
-  "version": "0.4.0",
-  "description": "Read Obsidian notes aloud with Microsoft Edge free voices, Doubao/Volcengine, and OpenAI-compatible TTS.",
+  "version": "0.5.0",
+  "description": "Read Obsidian notes aloud with Microsoft Edge free voices, Doubao/Volcengine, and OpenAI-compatible TTS on desktop and Android.",
   "main": "main.js",
   "private": true,
   "type": "module",
@@ -30,6 +30,7 @@
   "scripts": {
     "dev": "node esbuild.config.mjs",
     "check": "tsc -noEmit -skipLibCheck",
+    "test:mobile": "node scripts/mobile-load-test.mjs",
     "build": "tsc -noEmit -skipLibCheck && node esbuild.config.mjs production"
   },
   "devDependencies": {

@@ -8,9 +8,11 @@ import type {
 } from './types';
 import type { TtsService } from './tts-service';
 import type { AudioCache } from './cache';
+import { Platform } from 'obsidian';
 import { TtsError, describeError } from './errors';
 import { SystemTts } from './system-tts';
 import { clamp } from './util';
+import { type AudioEngine, HtmlAudioEngine, WebAudioEngine } from './audio-engine';
 
 export interface PlayerDeps {
   settings: () => MsTtsSettings;
@@ -57,7 +59,7 @@ class Emitter {
 
 export class Player {
   private readonly emitter = new Emitter();
-  private readonly audio: HTMLAudioElement;
+  private engine: AudioEngine = createDefaultEngine();
   private readonly system = new SystemTts();
 
   private state: PlayerState = 'idle';
@@ -65,20 +67,15 @@ export class Player {
   private chunkIndex = 0;
   private sentenceIndex = 0;
   private gen = 0;
-  private currentUrl: string | null = null;
   private timer: number | null = null;
   private blobCache = new Map<number, Promise<Blob>>();
-  private playResolve: (() => void) | null = null;
   private cacheHits = 0;
   private requests = 0;
   private usingSystem = false;
   private errorMessage: string | undefined;
   private onDocEnded: (() => boolean | Promise<boolean>) | null = null;
 
-  constructor(private readonly deps: PlayerDeps) {
-    this.audio = new Audio();
-    this.audio.preload = 'auto';
-  }
+  constructor(private readonly deps: PlayerDeps) {}
 
   on<K extends keyof EmitterMap>(event: K, callback: EmitterMap[K]): () => void {
     return this.emitter.on(event, callback);
@@ -92,7 +89,7 @@ export class Player {
   getSnapshot(): PlayerSnapshot {
     const chunk = this.doc?.chunks[this.chunkIndex];
     const sentence = chunk?.sentences[this.sentenceIndex];
-    const duration = this.audio.duration;
+    const duration = this.engine.duration;
     return {
       state: this.state,
       title: this.doc?.title ?? '',
@@ -100,7 +97,7 @@ export class Player {
       chunkCount: this.doc?.chunks.length ?? 0,
       sentenceIndex: this.sentenceIndex,
       sentenceText: sentence?.text ?? '',
-      progress: duration && isFinite(duration) ? clamp(this.audio.currentTime / duration, 0, 1) : 0,
+      progress: duration && isFinite(duration) ? clamp(this.engine.currentTime / duration, 0, 1) : 0,
       cacheHits: this.cacheHits,
       requests: this.requests,
       provider: this.currentProvider(),
@@ -108,7 +105,17 @@ export class Player {
     };
   }
 
+  /** 在用户手势内解锁音频；由命令/按钮入口同步调用。 */
+  unlock(): void {
+    try {
+      this.engine.unlock();
+    } catch {
+      // 解锁失败时仍尝试播放，具体错误由播放阶段反馈
+    }
+  }
+
   async playDoc(doc: ReadableDoc, startChunk = 0): Promise<void> {
+    this.unlock();
     if (!doc.chunks.length) {
       this.emitter.emit('notice', '没有可朗读的文本');
       return;
@@ -127,14 +134,14 @@ export class Player {
     this.usingSystem = false;
 
     const settings = this.deps.settings();
-    let useSystem = settings.provider === 'system';
+    let useSystem = this.deps.tts.provider() === 'system';
 
     if (!useSystem && !this.deps.tts.isConfigured()) {
       if (settings.autoFallbackSystem && SystemTts.isAvailable()) {
         useSystem = true;
         this.emitter.emit(
           'notice',
-          `${this.deps.tts.providerLabel()}当前不可用，已改用 Windows 系统语音`,
+          `${this.deps.tts.providerLabel()}当前不可用，已改用系统语音`,
         );
       } else {
         this.fail(
@@ -156,7 +163,7 @@ export class Player {
   pause(): void {
     if (this.state !== 'playing') return;
     if (this.usingSystem) this.system.pause();
-    else this.audio.pause();
+    else this.engine.pause();
     this.setState('paused');
   }
 
@@ -167,7 +174,7 @@ export class Player {
       this.setState('playing');
       return;
     }
-    void this.audio.play().then(
+    void this.engine.resume().then(
       () => this.setState('playing'),
       (error) => this.fail(new TtsError('playback', `无法继续播放：${describeError(error)}`), this.gen),
     );
@@ -229,7 +236,7 @@ export class Player {
         SystemTts.isAvailable();
 
       if (canFallback) {
-        this.emitter.emit('notice', `${ttsError.message}，已改用 Windows 系统语音`);
+        this.emitter.emit('notice', `${ttsError.message}，已改用系统语音`);
         this.usingSystem = true;
         await this.runSystem(myGen);
         return;
@@ -323,45 +330,52 @@ export class Player {
     return blob;
   }
 
-  private playBlob(blob: Blob, myGen: number): Promise<void> {
-    return new Promise((resolve, reject) => {
-      const url = URL.createObjectURL(blob);
-      this.revokeCurrentUrl();
-      this.currentUrl = url;
-      this.audio.src = url;
+  private async playBlob(blob: Blob, myGen: number): Promise<void> {
+    try {
+      await this.playWithEngine(blob, myGen);
+    } catch (error) {
+      if (this.gen !== myGen) return;
 
-      this.playResolve = resolve;
+      // Android WebView 的 HTMLAudio 可能被自动播放策略拒绝；再试一次 WebAudio。
+      if (isAutoplayBlocked(error) && !(this.engine instanceof WebAudioEngine)) {
+        try {
+          await this.playWithWebAudio(blob, myGen);
+          this.emitter.emit('notice', '已切换到 WebAudio 播放');
+          return;
+        } catch (fallbackError) {
+          throw new TtsError(
+            'playback',
+            `无法播放音频：${describeError(fallbackError)}。请点按播放按钮重试`,
+          );
+        }
+      }
+      throw new TtsError('playback', `无法播放音频：${describeError(error)}`);
+    }
+  }
 
-      this.audio.onended = () => {
-        this.clearAudioHandlers();
-        this.playResolve = null;
-        resolve();
-      };
-      this.audio.onerror = () => {
-        this.clearAudioHandlers();
-        this.playResolve = null;
-        reject(new TtsError('playback', '音频播放失败'));
-      };
+  private async playWithEngine(blob: Blob, myGen: number): Promise<void> {
+    await this.engine.load(blob);
+    if (this.gen !== myGen) return;
 
-      this.startSentenceTimer(myGen);
+    this.startSentenceTimer(myGen);
+    const playback = this.engine.start();
+    this.setState('playing', myGen);
+    await playback;
+  }
 
-      this.audio.play().then(
-        () => {
-          if (this.gen !== myGen) {
-            this.audio.pause();
-            this.playResolve = null;
-            resolve();
-            return;
-          }
-          this.setState('playing', myGen);
-        },
-        (error) => {
-          this.clearAudioHandlers();
-          this.playResolve = null;
-          reject(new TtsError('playback', `无法播放音频：${describeError(error)}`));
-        },
-      );
-    });
+  private async playWithWebAudio(blob: Blob, myGen: number): Promise<void> {
+    this.engine.dispose();
+    const engine = new WebAudioEngine();
+    this.engine = engine;
+    engine.unlock();
+
+    await engine.load(blob);
+    if (this.gen !== myGen) return;
+
+    this.startSentenceTimer(myGen);
+    const playback = engine.start();
+    this.setState('playing', myGen);
+    await playback;
   }
 
   private startSentenceTimer(myGen: number): void {
@@ -374,10 +388,10 @@ export class Player {
 
     this.timer = window.setInterval(() => {
       if (this.gen !== myGen) return;
-      const duration = this.audio.duration;
+      const duration = this.engine.duration;
       if (!duration || !isFinite(duration)) return;
 
-      const ratio = clamp(this.audio.currentTime / duration, 0, 1);
+      const ratio = clamp(this.engine.currentTime / duration, 0, 1);
       let accumulated = 0;
       let index = chunk.sentences.length - 1;
       for (let i = 0; i < weights.length; i++) {
@@ -449,36 +463,10 @@ export class Player {
   private stopInternal(): void {
     this.gen++;
     this.stopSentenceTimer();
-    this.clearAudioHandlers();
-    const pending = this.playResolve;
-    this.playResolve = null;
-    pending?.();
-    this.audio.pause();
-    this.audio.removeAttribute('src');
-    try {
-      this.audio.load();
-    } catch {
-      // ignore
-    }
-    this.revokeCurrentUrl();
+    this.engine.stop();
     this.system.stop();
     this.blobCache.clear();
     this.usingSystem = false;
-  }
-
-  private clearAudioHandlers(): void {
-    this.audio.onended = null;
-    this.audio.onerror = null;
-  }
-
-  private revokeCurrentUrl(): void {
-    if (!this.currentUrl) return;
-    try {
-      URL.revokeObjectURL(this.currentUrl);
-    } catch {
-      // ignore
-    }
-    this.currentUrl = null;
   }
 
   private setState(state: PlayerState, myGen?: number): void {
@@ -488,10 +476,36 @@ export class Player {
   }
 
   private currentProvider(): ProviderId {
-    return this.usingSystem ? 'system' : this.deps.settings().provider;
+    return this.usingSystem ? 'system' : this.deps.tts.provider();
   }
 
   private emitSnapshot(): void {
     this.emitter.emit('snapshot', this.getSnapshot());
   }
+}
+
+/**
+ * 手机会话优先用 WebAudio：AudioContext 可以在用户手势内解锁，
+ * 比 HTMLAudio 受自动播放策略影响更小；桌面保持原有 HTMLAudio 路径。
+ */
+function createDefaultEngine(): AudioEngine {
+  try {
+    if (Platform.isMobileApp) {
+      const Ctor =
+        window.AudioContext ??
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (Ctor) return new WebAudioEngine();
+    }
+  } catch {
+    // 回退到 HTMLAudio
+  }
+  return new HtmlAudioEngine();
+}
+
+function isAutoplayBlocked(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const name = (error as { name?: string }).name;
+  if (name === 'NotAllowedError') return true;
+  const message = (error as { message?: string }).message ?? '';
+  return /not allowed|user gesture|autoplay|play\(\) failed/i.test(message);
 }

@@ -1,4 +1,4 @@
-import { App, TFile } from 'obsidian';
+import { App, Platform, TFile } from 'obsidian';
 import type { MsTtsSettings, ReadableDoc, Sentence } from './types';
 import type { TtsService } from './tts-service';
 import type { AudioCache } from './cache';
@@ -42,6 +42,8 @@ export interface MergedExportOptions extends ExportOptions {
   embedLyrics: boolean;
   /** 由调用方统计后回传，用于结果汇总 */
   skipped?: string[];
+  /** 手机端导出体积/字数提示 */
+  onWarning?: (message: string) => void;
 }
 
 export interface ExportResult {
@@ -167,6 +169,23 @@ export async function exportMergedAudio(
   if (!units.length) throw new Error('没有可导出的文本');
   assertExportable(settings, tts);
 
+  const totalChars = units.reduce(
+    (sum, unit) => sum + unit.doc.chunks.reduce((chars, chunk) => chars + chunk.text.length, 0),
+    0,
+  );
+  if (Platform.isMobileApp) {
+    if (totalChars > 30000) {
+      throw new Error(
+        `手机端单次导出建议不超过 3 万字（当前约 ${totalChars} 字）。请分篇导出，或先在桌面端导出。`,
+      );
+    }
+    if (totalChars > 15000) {
+      options.onWarning?.(
+        `本次约 ${totalChars} 字，手机内存可能紧张；建议关闭「内嵌歌词」或分篇导出。`,
+      );
+    }
+  }
+
   const synthesized: Array<{ buffer: ArrayBuffer; format: 'mp3' | 'wav'; durationMs: number }> = [];
   const lyricLines: LyricLine[] = [];
   let cursorMs = 0;
@@ -202,6 +221,13 @@ export async function exportMergedAudio(
       cursorMs += durationMs;
       done++;
       options.onProgress?.(done, total);
+
+      if (Platform.isMobileApp) {
+        const bytes = synthesized.reduce((sum, item) => sum + item.buffer.byteLength, 0);
+        if (bytes > 100 * 1024 * 1024) {
+          throw new Error('导出音频已超过 100 MB，手机内存不足。请分篇导出或改为生成歌词。');
+        }
+      }
     }
   }
 
@@ -284,8 +310,8 @@ async function synthesizeChunk(
 }
 
 function assertExportable(settings: MsTtsSettings, tts: TtsService): void {
-  if (settings.provider === 'system') {
-    throw new Error('Windows 系统语音不支持导出音频文件，请切换到 Edge / 豆包 / OpenAI 兼容语音');
+  if (tts.provider() === 'system') {
+    throw new Error('系统语音不支持导出音频文件，请切换到 Edge / 豆包 / OpenAI 兼容语音');
   }
   if (!tts.isConfigured()) {
     throw new Error(`${tts.providerLabel()}尚未配置，无法导出`);

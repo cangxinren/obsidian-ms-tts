@@ -27,6 +27,7 @@ jobs:
 
       - run: npm ci
       - run: npm run build
+      - run: npm run test:mobile
 
       - name: Read version
         id: version

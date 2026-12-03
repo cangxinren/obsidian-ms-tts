@@ -1,18 +1,16 @@
 import { createHash, randomBytes } from 'crypto';
 import WebSocket from 'ws';
-import { Platform, requestUrl } from 'obsidian';
-import type { MsTtsSettings, VoiceOption } from '../types';
+import { Platform } from 'obsidian';
+import type { MsTtsSettings } from '../types';
 import { TtsError } from '../errors';
 import { buildSSML } from '../ssml';
 import type { RateLimiter } from '../rate-limiter';
-import { normalizeEdgeVoices } from '../voices';
 import { clamp, splitTextForBytes } from '../util';
 
 const TRUSTED_CLIENT_TOKEN = '6A5AA1D4EAFF4E9FB37E23D68491D6F4';
 const SEC_MS_GEC_VERSION = '2-143.0.3650.75';
 const WIN_EPOCH = 11644473600;
 const EDGE_COPYRIGHT = 'Copyright (C) Microsoft Corporation. All rights reserved.';
-const VOICES_URL = `https://speech.platform.bing.com/consumer/speech/synthesize/readaloud/voices/list?trustedclienttoken=${TRUSTED_CLIENT_TOKEN}`;
 
 const MIX1 = [0xcf98b111, 0x87085b9f, 0x12ceb96d, 0x257e1d83];
 const MIX2 = [0xa27416f5, 0xd38396ff, 0x7c932b89, 0xbfa49f69];
@@ -88,34 +86,6 @@ export class EdgeProvider {
     private readonly getSettings: () => MsTtsSettings,
     private readonly limiter: RateLimiter,
   ) {}
-
-  async listVoices(): Promise<VoiceOption[]> {
-    if (!Platform.isDesktopApp) {
-      throw new TtsError('config', 'Edge 免费语音只支持 Obsidian 桌面版');
-    }
-
-    let response;
-    try {
-      response = await requestUrl({
-        url: VOICES_URL,
-        method: 'GET',
-        headers: { Accept: '*/*' },
-        throw: false,
-      });
-    } catch (error) {
-      throw new TtsError('network', `无法连接 Edge 语音列表：${errorMessage(error)}`);
-    }
-
-    if (response.status !== 200) {
-      throw new TtsError('network', `获取 Edge 语音列表失败（${response.status}）`);
-    }
-
-    const data = response.json;
-    if (!Array.isArray(data)) {
-      throw new TtsError('unknown', 'Edge 语音列表格式异常');
-    }
-    return normalizeEdgeVoices(data as unknown[]);
-  }
 
   async synthesize(text: string): Promise<ArrayBuffer> {
     if (!Platform.isDesktopApp) {
@@ -314,8 +284,4 @@ function concat(buffers: ArrayBuffer[]): ArrayBuffer {
     offset += buffer.byteLength;
   }
   return out.buffer;
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }

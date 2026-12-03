@@ -1,6 +1,6 @@
-export type ProviderId = 'edge' | 'doubao' | 'openai' | 'system';
+export type ProviderId = 'edge' | 'edgeRelay' | 'doubao' | 'openai' | 'system';
 export type KeyStorage = 'local' | 'session';
-export type SecretName = 'doubao' | 'openai';
+export type SecretName = 'doubao' | 'openai' | 'relay';
 
 export type PlaybackMode = 'sequential' | 'repeat-one' | 'repeat-all' | 'shuffle';
 export type QueueSource = 'playlist' | 'folder' | 'single' | 'partial';
@@ -19,10 +19,16 @@ export interface Playlist {
 }
 
 export interface MsTtsSettings {
+  /** 桌面端引擎（桌面/手机配置分开，避免同步时互相覆盖） */
   provider: ProviderId;
+  /** 手机端引擎 */
+  mobileProvider: ProviderId;
 
   // 微软 Edge 免费语音（免密钥）
   edgeVoice: string;
+
+  // Edge 中继（手机等无法直连 Edge 的环境）
+  relayUrl: string;
 
   // 豆包 / 火山引擎
   doubaoAppId: string;

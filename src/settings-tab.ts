@@ -1,10 +1,11 @@
-import { App, Notice, PluginSettingTab, Setting } from 'obsidian';
+import { App, Notice, Platform, PluginSettingTab, Setting } from 'obsidian';
 import type MsTtsPlugin from './main';
 import type { KeyStorage, MsTtsSettings, PlaybackMode, ProviderId, VoiceOption } from './types';
 import { describeError } from './errors';
 import { formatBytes } from './util';
 import { DOUBAO_VOICES, openAiVoiceOptions, voiceLabel } from './voices';
 import { PLAYBACK_MODE_LABELS, PLAYBACK_MODES } from './playlist';
+import { copyDiagnostics } from './diagnostics';
 
 const CATEGORY_ORDER = ['新闻播报', '对话/教学', '有声书', '方言', '体育解说', '通用', '英文', '多语种', '其他语言'];
 
@@ -21,11 +22,18 @@ export class MsTtsSettingsTab extends PluginSettingTab {
 
   display(): void {
     const { containerEl } = this;
+    const scrollTop = containerEl.scrollTop;
+    const active = document.activeElement as HTMLInputElement | null;
+    const activeKey = active?.dataset?.msTtsKey;
+    const selectionStart = active?.selectionStart ?? null;
+    const selectionEnd = active?.selectionEnd ?? null;
     containerEl.empty();
 
     containerEl.createEl('h2', { text: '微软语音朗读' });
     containerEl.createEl('p', {
-      text: '可选择免密钥的微软 Edge 语音、豆包/火山引擎，或任意 OpenAI 兼容语音接口。默认 Edge 语音无需配置即可使用。',
+      text: Platform.isMobileApp
+        ? '手机端默认使用硅基流动 / OpenAI 兼容语音，也可用豆包或 Edge 中继。手机无法直连微软 Edge，系统语音在 Android WebView 中也不可用。'
+        : '可选择免密钥的微软 Edge 语音、豆包/火山引擎，或任意 OpenAI 兼容语音接口。默认 Edge 语音无需配置即可使用。',
     });
 
     this.renderProvider(containerEl);
@@ -36,6 +44,25 @@ export class MsTtsSettingsTab extends PluginSettingTab {
     this.renderCache(containerEl);
     this.renderSystem(containerEl);
     this.renderMisc(containerEl);
+    containerEl.scrollTop = scrollTop;
+
+    if (activeKey) {
+      requestAnimationFrame(() => {
+        const target = containerEl.querySelector(
+          `[data-ms-tts-key="${activeKey}"]`,
+        ) as HTMLInputElement | null;
+        if (!target) return;
+        target.focus({ preventScroll: true });
+        if (selectionStart !== null && selectionEnd !== null) {
+          try {
+            target.setSelectionRange(selectionStart, selectionEnd);
+          } catch {
+            // 非文本输入不支持选区
+          }
+        }
+        containerEl.scrollTop = scrollTop;
+      });
+    }
   }
 
   private async save<K extends keyof MsTtsSettings>(key: K, value: MsTtsSettings[K]): Promise<void> {
@@ -46,28 +73,40 @@ export class MsTtsSettingsTab extends PluginSettingTab {
   private renderProvider(containerEl: HTMLElement): void {
     containerEl.createEl('h3', { text: '语音引擎' });
 
+    const hasSystem = this.msPlugin.systemVoices().length > 0;
     new Setting(containerEl)
       .setName('引擎')
-      .setDesc('Edge 免密钥、最容易上手；豆包有新闻/教学专用音色；OpenAI 兼容接口适合自建或硅基流动。')
-      .addDropdown((dropdown) =>
-        dropdown
-          .addOption('edge', '微软 Edge 免费语音（免密钥，推荐）')
-          .addOption('doubao', '豆包 / 火山引擎（有免费额度）')
-          .addOption('openai', 'OpenAI 兼容 / 硅基流动（按量计费）')
-          .addOption('system', 'Windows 系统语音（离线兜底）')
-          .setValue(this.msPlugin.settings.provider)
-          .onChange(async (value) => {
-            await this.save('provider', value as ProviderId);
-            this.msPlugin.onProviderChanged();
-            this.display();
-          }),
-      );
+      .setDesc(
+        Platform.isMobileApp
+          ? '手机推荐硅基流动（只需 API Key）；已有 Edge 中继时也可使用 Edge 免费音色。'
+          : 'Edge 免密钥、最容易上手；豆包有新闻/教学专用音色；OpenAI 兼容接口适合自建或硅基流动。',
+      )
+      .addDropdown((dropdown) => {
+        if (!Platform.isMobileApp) {
+          dropdown.addOption('edge', '微软 Edge 免费语音（免密钥，推荐）');
+        }
+        dropdown.addOption('doubao', '豆包 / 火山引擎（有免费额度）');
+        dropdown.addOption('openai', 'OpenAI 兼容 / 硅基流动（按量计费）');
+        dropdown.addOption('edgeRelay', 'Edge 中继（手机用 Edge 音色）');
+        if (hasSystem) dropdown.addOption('system', '系统语音（离线兜底）');
+        dropdown.setValue(this.msPlugin.tts.provider()).onChange(async (value) => {
+          const key = Platform.isMobileApp ? 'mobileProvider' : 'provider';
+          await this.save(key, value as ProviderId);
+          this.msPlugin.onProviderChanged();
+          this.display();
+        });
+      });
 
-    const provider = this.msPlugin.settings.provider;
+    const provider = this.msPlugin.tts.provider();
     if (provider === 'edge') {
       containerEl.createEl('p', {
         cls: 'ms-tts-warning',
         text: 'Edge 语音使用微软 Edge「大声朗读」接口，免密钥、免费，但不是微软公开 API，可能随微软更新失效。新闻播报推荐「云扬」，对话/教学推荐「晓晓」「云希」。',
+      });
+    } else if (provider === 'edgeRelay') {
+      containerEl.createEl('p', {
+        cls: 'ms-tts-warning',
+        text: 'Edge 中继由你自己的电脑（局域网）或 Cloudflare Worker 连接微软接口。手机只访问中继地址，朗读文本会经过中继。',
       });
     } else if (provider === 'doubao') {
       containerEl.createEl('p', {
@@ -83,10 +122,12 @@ export class MsTtsSettingsTab extends PluginSettingTab {
   }
 
   private renderProviderSettings(containerEl: HTMLElement): void {
-    const provider = this.msPlugin.settings.provider;
+    const provider = this.msPlugin.tts.provider();
 
     if (provider === 'edge') {
-      this.renderEdge(containerEl);
+      this.renderEdge(containerEl, false);
+    } else if (provider === 'edgeRelay') {
+      this.renderRelay(containerEl);
     } else if (provider === 'doubao') {
       this.renderDoubao(containerEl);
     } else if (provider === 'openai') {
@@ -99,8 +140,53 @@ export class MsTtsSettingsTab extends PluginSettingTab {
     this.renderConnectionTest(containerEl);
   }
 
-  private renderEdge(containerEl: HTMLElement): void {
-    containerEl.createEl('h3', { text: '微软 Edge 语音' });
+  private renderRelay(containerEl: HTMLElement): void {
+    containerEl.createEl('h3', { text: 'Edge 中继' });
+
+    new Setting(containerEl)
+      .setName('中继地址')
+      .setDesc('本地中继例如 http://192.168.1.10:8765；Cloudflare Worker 填 https://xxx.workers.dev。末尾不要带 /tts。')
+      .addText((text) =>
+        text
+          .setPlaceholder('http://192.168.1.10:8765')
+          .setValue(this.msPlugin.settings.relayUrl)
+          .onChange((value) => {
+            void this.save('relayUrl', value.trim());
+          }),
+      )
+      .addButton((button) =>
+        button.setButtonText('检查中继').onClick(async () => {
+          button.setDisabled(true);
+          try {
+            const health = await this.msPlugin.tts.relayHealth();
+            new Notice(health.message, health.ok ? 5000 : 10000);
+          } catch (error) {
+            new Notice(describeError(error), 10000);
+          } finally {
+            button.setDisabled(false);
+          }
+        }),
+      );
+
+    const tokenSetting = new Setting(containerEl)
+      .setName('中继 Token')
+      .setDesc('与中继启动时打印的 RELAY_TOKEN 一致；只保存在本机。')
+      .addText((text) => {
+        text.inputEl.type = 'password';
+        text
+          .setPlaceholder('中继启动时打印的 token')
+          .setValue(this.msPlugin.getSecret('relay'))
+          .onChange((value) => this.msPlugin.setSecret('relay', value));
+      });
+    tokenSetting.addButton((button) =>
+      button.setButtonText('显示/隐藏').onClick(() => togglePassword(tokenSetting)),
+    );
+
+    this.renderEdge(containerEl, true);
+  }
+
+  private renderEdge(containerEl: HTMLElement, relay: boolean): void {
+    containerEl.createEl('h3', { text: relay ? 'Edge 语音与过滤' : '微软 Edge 语音' });
 
     const voices = this.msPlugin.voices;
     const locales = unique(this.msPlugin.voices.map((voice) => voice.locale));
@@ -150,14 +236,15 @@ export class MsTtsSettingsTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName('搜索语音')
-      .addText((text) =>
+      .addText((text) => {
+        text.inputEl.dataset.msTtsKey = 'voice-search';
         text
           .setPlaceholder('例如 云扬 / Yunyang / 新闻')
           .setValue(this.voiceFilter)
           .onChange((value) => {
             this.voiceFilter = value;
-          }),
-      )
+          });
+      })
       .addButton((button) => button.setButtonText('应用').onClick(() => this.display()));
 
     const filtered = this.filteredEdgeVoices();
@@ -390,7 +477,7 @@ export class MsTtsSettingsTab extends PluginSettingTab {
 
   private renderProsody(containerEl: HTMLElement): void {
     containerEl.createEl('h3', { text: '语调' });
-    const provider = this.msPlugin.settings.provider;
+    const provider = this.msPlugin.tts.provider();
 
     new Setting(containerEl)
       .setName('语速')
@@ -543,31 +630,37 @@ export class MsTtsSettingsTab extends PluginSettingTab {
         }),
       );
 
-    new Setting(containerEl)
-      .setName('失败时自动改用系统语音')
-      .setDesc('接口不可用、网络错误或鉴权失败时，自动切换到 Windows 本地语音。')
-      .addToggle((toggle) =>
-        toggle.setValue(this.msPlugin.settings.autoFallbackSystem).onChange((value) => {
-          void this.save('autoFallbackSystem', value);
-        }),
-      );
+    if (this.msPlugin.systemVoices().length) {
+      new Setting(containerEl)
+        .setName('失败时自动改用系统语音')
+        .setDesc('接口不可用、网络错误或鉴权失败时，自动切换到本地系统语音。')
+        .addToggle((toggle) =>
+          toggle.setValue(this.msPlugin.settings.autoFallbackSystem).onChange((value) => {
+            void this.save('autoFallbackSystem', value);
+          }),
+        );
+    }
 
-    new Setting(containerEl)
-      .setName('朗读时打开播放器面板')
-      .addToggle((toggle) =>
-        toggle.setValue(this.msPlugin.settings.openPanelOnPlay).onChange((value) => {
-          void this.save('openPanelOnPlay', value);
-        }),
-      );
+    if (!Platform.isMobileApp) {
+      new Setting(containerEl)
+        .setName('朗读时打开播放器面板')
+        .addToggle((toggle) =>
+          toggle.setValue(this.msPlugin.settings.openPanelOnPlay).onChange((value) => {
+            void this.save('openPanelOnPlay', value);
+          }),
+        );
+    }
 
-    new Setting(containerEl)
-      .setName('显示状态栏进度')
-      .addToggle((toggle) =>
-        toggle.setValue(this.msPlugin.settings.showStatusBar).onChange((value) => {
-          void this.save('showStatusBar', value);
-          this.msPlugin.refreshStatusBar();
-        }),
-      );
+    if (!Platform.isMobileApp) {
+      new Setting(containerEl)
+        .setName('显示状态栏进度')
+        .addToggle((toggle) =>
+          toggle.setValue(this.msPlugin.settings.showStatusBar).onChange((value) => {
+            void this.save('showStatusBar', value);
+            this.msPlugin.refreshStatusBar();
+          }),
+        );
+    }
   }
 
   private renderPlaylists(containerEl: HTMLElement): void {
@@ -635,9 +728,10 @@ export class MsTtsSettingsTab extends PluginSettingTab {
   }
 
   private renderSystem(containerEl: HTMLElement): void {
-    containerEl.createEl('h3', { text: 'Windows 系统语音兜底' });
-
     const voices = this.msPlugin.systemVoices();
+    if (!voices.length && Platform.isMobileApp) return;
+
+    containerEl.createEl('h3', { text: '系统语音兜底' });
     if (!voices.length) {
       new Setting(containerEl)
         .setName('系统语音')
@@ -684,11 +778,21 @@ export class MsTtsSettingsTab extends PluginSettingTab {
   }
 
   private renderMisc(containerEl: HTMLElement): void {
+    containerEl.createEl('h3', { text: '诊断' });
+    new Setting(containerEl)
+      .setName('复制诊断信息')
+      .setDesc('包含平台、UA、能力探测、引擎配置与中继健康状态；不含 API Key、Token 或朗读正文。反馈问题时请附上。')
+      .addButton((button) =>
+        button.setButtonText('复制诊断信息').onClick(() => {
+          void copyDiagnostics(this.msPlugin);
+        }),
+      );
+
     containerEl.createEl('h3', { text: '隐私与说明' });
 
     containerEl.createEl('p', {
       cls: 'ms-tts-warning',
-      text: '朗读文本会发送到所选引擎的服务器：Edge 发送到微软，豆包发送到火山引擎，OpenAI 兼容接口发送到你填写的地址。密钥只保存在本机 Obsidian 用户目录，不写入笔记库，请不要把密钥粘贴到笔记里。',
+      text: '朗读文本会发送到所选引擎的服务器：Edge 发送到微软，Edge 中继发送到你自己的中继，豆包发送到火山引擎，OpenAI 兼容接口发送到你填写的地址。密钥只保存在本机 Obsidian 用户目录，不写入笔记库，请不要把密钥粘贴到笔记里。',
     });
 
     const links = containerEl.createEl('p');
@@ -710,6 +814,13 @@ export class MsTtsSettingsTab extends PluginSettingTab {
     containerEl.createEl('p', {
       text: 'Edge 语音为免密钥方案，不支持「说话风格」；新闻/教学语气请通过选择不同音色实现（云扬=新闻，晓晓/云希=对话教学）。',
     });
+
+    if (Platform.isMobileApp) {
+      containerEl.createEl('p', {
+        cls: 'ms-tts-warning',
+        text: '手机端的引擎选择单独保存在 mobileProvider，不会覆盖桌面端设置。密钥不会跨设备同步，换手机后需要重新填写 API Key / 中继 Token。',
+      });
+    }
   }
 
   private filteredEdgeVoices(): VoiceOption[] {
